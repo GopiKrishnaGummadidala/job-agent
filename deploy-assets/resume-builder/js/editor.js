@@ -375,6 +375,48 @@ export function mountEditor() {
 
   const save = () => { store.touch(doc); recordSoon(); }; // debounced write; flushed when the page is hidden
   const commit = () => { store.update(doc); recordNow(); }; // write now
+  // Capture on the stable preview container; pagination may change the divider's height.
+  let columnDrag = null;
+  live.addEventListener('pointerdown', e => {
+    const handle = e.target.closest('[data-sidebar-resizer]');
+    if (!handle || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    e.preventDefault();
+    const page = $('.page', live);
+    columnDrag = { id: e.pointerId, x: e.clientX, width: doc.theme.sidebarWidth || 175,
+      scale: page.getBoundingClientRect().width / page.offsetWidth };
+    handle.classList.add('is-dragging');
+    live.setPointerCapture(e.pointerId);
+  });
+  live.addEventListener('pointermove', e => {
+    if (!columnDrag || columnDrag.id !== e.pointerId) return;
+    const width = Math.round(Math.min(230, Math.max(140, columnDrag.width - (e.clientX - columnDrag.x) / columnDrag.scale * 0.75)));
+    doc.theme.sidebarWidth = width;
+    const page = $('.page', live);
+    page.style.setProperty('--side-width', `${width}pt`);
+    $('[data-sidebar-resizer]', live).setAttribute('aria-valuenow', width);
+    paginate(page, pageSize(doc).H);
+    fitPages(root);
+  });
+  const endColumnDrag = e => {
+    if (!columnDrag || columnDrag.id !== e.pointerId) return;
+    if (e.type === 'pointercancel') doc.theme.sidebarWidth = columnDrag.width;
+    columnDrag = null;
+    if (live.hasPointerCapture(e.pointerId)) live.releasePointerCapture(e.pointerId);
+    refresh();
+    commit();
+    $('[data-sidebar-resizer]', live)?.focus();
+  };
+  live.addEventListener('pointerup', endColumnDrag);
+  live.addEventListener('pointercancel', endColumnDrag);
+  live.addEventListener('keydown', e => {
+    if (!e.target.matches('[data-sidebar-resizer]') || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const value = doc.theme.sidebarWidth || 175;
+    doc.theme.sidebarWidth = e.key === 'Home' ? 140 : e.key === 'End' ? 230
+      : Math.min(230, Math.max(140, value + (e.key === 'ArrowLeft' ? 5 : -5)));
+    refresh(); commit();
+    $('[data-sidebar-resizer]', live)?.focus();
+  });
   const rerenderForm = () => {
     const open = new Set($$('.group[open]', root).map(g => g.dataset.group));
     $('.ed-form', root).innerHTML = doc.type === 'cover' ? letterForm(doc) : resumeForm(doc);
@@ -729,7 +771,7 @@ export function mountEditor() {
     else if (act === 'color' || act === 'font' || act === 'layout-reset') {
       if (act === 'color') doc.theme.color = b.dataset.color;
       else if (act === 'font') doc.theme.font = b.dataset.font;
-      else Object.assign(doc.theme, { spacing: DEFAULT_SPACING, margin: DEFAULT_MARGIN, size: 'a4', icons: true, fullLinks: true, profileHeading: true });
+      else Object.assign(doc.theme, { spacing: DEFAULT_SPACING, margin: DEFAULT_MARGIN, size: 'a4', sidebarWidth: 175, icons: true, fullLinks: true, profileHeading: true });
       syncToolbar();
       refresh();
       commit();

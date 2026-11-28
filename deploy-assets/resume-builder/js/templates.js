@@ -448,7 +448,7 @@ function header(p, variant, E, summary, theme = {}) {
 function pageWrap(doc, inner) {
   const size = pageSize(doc);
   const scale = pageScale(doc);
-  const style = `--accent:${esc(doc.theme.color)};--font:${fontCss(doc.theme.font)};--pw:${size.W}px;--ph:${size.H}px;--sp:${scale.spacing};--mg:${scale.margin}`;
+  const style = `--accent:${esc(doc.theme.color)};--font:${fontCss(doc.theme.font)};--pw:${size.W}px;--ph:${size.H}px;--sp:${scale.spacing};--mg:${scale.margin};--side-width:${Math.min(230, Math.max(140, Number(doc.theme.sidebarWidth) || 175))}pt`;
   const numbered = templateOf(doc.templateId).pageNumbers ? ' data-page-numbers' : '';
   const icons = doc.theme.icons === false ? ' no-icons' : '';
   const variantOf = templateOf(doc.templateId).css; // a variant also wears its base template's styles
@@ -508,7 +508,7 @@ export function renderResume(r, opts = {}) {
   }
 
   if (t.layout === 'profile') {
-    return pageWrap(r, `${header(r.personal, t.header, E, summaryHere, r.theme)}<div class="b-body p-cols"><main class="r-main">${mainHtml}</main>${sideHtml ? `<aside class="r-side">${sideHtml}</aside>` : ''}</div>`);
+    return pageWrap(r, `${header(r.personal, t.header, E, summaryHere, r.theme)}<div class="b-body p-cols"><main class="r-main">${mainHtml}</main>${sideHtml ? `<aside class="r-side">${sideHtml}</aside>${E.on && r.templateId === 'signature' ? `<button type="button" class="sidebar-resizer no-print" data-sidebar-resizer role="slider" aria-label="Right column width" aria-orientation="horizontal" aria-valuemin="140" aria-valuemax="230" aria-valuenow="${Math.min(230, Math.max(140, Number(r.theme.sidebarWidth) || 175))}" title="Drag to resize the right column. Arrow keys adjust width."></button>` : ''}` : ''}</div>`);
   }
 
   if (t.header === 'banner') return pageWrap(r, header(r.personal, 'banner', E, undefined, r.theme) + `<div class="b-body">${mainHtml}</div>`);

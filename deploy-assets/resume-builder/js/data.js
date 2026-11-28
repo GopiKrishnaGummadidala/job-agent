@@ -32,7 +32,7 @@ export const SPACING_STEPS = Object.freeze([0.6, 0.8, 1, 1.2, 1.4, 1.7, 2]);
 export const MARGIN_STEPS = Object.freeze([0.5, 0.7, 0.85, 1, 1.2, 1.4]);
 export const DEFAULT_SPACING = 3; // 1-based step: multiplier 1
 export const DEFAULT_MARGIN = 4;  // 1-based step: multiplier 1
-export const DEFAULT_THEME = () => ({ color: THEME_COLORS[0], font: 'hind', spacing: DEFAULT_SPACING, margin: DEFAULT_MARGIN, size: 'a4', icons: true, fullLinks: true, profileHeading: true });
+export const DEFAULT_THEME = () => ({ color: THEME_COLORS[0], font: 'hind', spacing: DEFAULT_SPACING, margin: DEFAULT_MARGIN, size: 'a4', sidebarWidth: 175, icons: true, fullLinks: true, profileHeading: true });
 
 /** Size of a document's page; unknown or missing sizes fall back to A4. */
 export const pageSize = doc => (Object.hasOwn(PAGE_SIZES, doc?.theme?.size ?? '') ? PAGE_SIZES[doc.theme.size] : PAGE_SIZES.a4);
@@ -355,6 +355,7 @@ export function normalizeDoc(raw) {
       spacing: step(theme.spacing, SPACING_STEPS, DEFAULT_SPACING),
       margin: step(theme.margin, MARGIN_STEPS, DEFAULT_MARGIN),
       size: Object.hasOwn(PAGE_SIZES, theme.size) ? theme.size : 'a4',
+      sidebarWidth: typeof theme.sidebarWidth === 'number' && Number.isFinite(theme.sidebarWidth) ? Math.min(230, Math.max(140, theme.sidebarWidth)) : 175,
       icons: theme.icons !== false, // shown unless turned off
       fullLinks: theme.fullLinks !== false, // LinkedIn/GitHub as full addresses unless turned off
       profileHeading: theme.profileHeading !== false, // "Profile" over a summary in the header
