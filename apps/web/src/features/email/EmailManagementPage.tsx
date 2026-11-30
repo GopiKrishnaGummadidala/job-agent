@@ -1,5 +1,5 @@
 import {
-  Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Paper, Tab, Table, TableBody, TableCell, TableContainer, TextField,
+  Alert, Autocomplete, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Paper, Tab, Table, TableBody, TableCell, TableContainer, TextField,
   TableHead, TablePagination, TableRow, Tabs, Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -20,6 +20,7 @@ const sections = [
 const statuses = { pending: 'Pending', viewed: 'Viewed', applied: 'Applied', interviewed: 'Interviewed', unfit: 'Unfit' } as const;
 const statusColors = { pending: 'default', viewed: 'info', applied: 'success', interviewed: 'secondary', unfit: 'warning' } as const;
 type JobStatus = keyof typeof statuses;
+const normalizeSearch = (text: string) => text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
 type JobLinkForm = { id?: string; url: string; title: string; company: string };
 
 export function EmailManagementPage() {
@@ -119,6 +120,8 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(10);
   const [statusFilter, setStatusFilter] = useState('all');
+  const [titleSearch, setTitleSearch] = useState('');
+  const [companyFilter, setCompanyFilter] = useState<string | null>(null);
   const [markRead, setMarkRead] = useState(false);
   const [form, setForm] = useState<JobLinkForm | null>(null);
   const manual = section.id === 'manual';
@@ -171,6 +174,8 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
       if (!fields.id) {
         setPage(0);
         setStatusFilter('all');
+        setTitleSearch('');
+        setCompanyFilter(null);
       }
       await refreshJobs();
     },
@@ -179,7 +184,18 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
     saveLink.reset();
     setForm(fields);
   };
-  const rows = (jobs.data ?? []).filter((job) => posting ? job.external_id === posting : statusFilter === 'all' || job.status === statusFilter);
+  const allJobs = jobs.data ?? [];
+  const companies = [...new Map(
+    allJobs.flatMap(({ company }) => company?.trim() ? [[normalizeSearch(company), company.trim()] as const] : []),
+  ).values()].sort((a, b) => a.localeCompare(b));
+  const title = normalizeSearch(titleSearch);
+  const company = companyFilter ? normalizeSearch(companyFilter) : '';
+  const rows = allJobs.filter((job) => {
+    if (posting) return job.external_id === posting;
+    return (statusFilter === 'all' || job.status === statusFilter)
+      && (!title || normalizeSearch(job.title ?? '').includes(title))
+      && (!company || normalizeSearch(job.company ?? '') === company);
+  });
   const currentPage = Math.min(page, Math.max(0, Math.ceil(rows.length / pageSize) - 1));
   return (
     <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
@@ -231,12 +247,19 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
           setParams((previous) => { const next = new URLSearchParams(previous); next.delete('posting'); return next; }, { replace: true });
           setPage(0);
         }}>Show all jobs</Button>}
-        <TextField select size="small" label="Filter by status" value={statusFilter} sx={{ minWidth: 155 }}
-          disabled={Boolean(posting)}
-          onChange={(event) => { setStatusFilter(event.target.value); setPage(0); }}>
-          <MenuItem value="all">All statuses</MenuItem>
-          {Object.entries(statuses).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
-        </TextField>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 1 }}>
+          <TextField size="small" type="search" label="Search job title" value={titleSearch} disabled={Boolean(posting)}
+            onChange={(event) => { setTitleSearch(event.target.value); setPage(0); }} />
+          <Autocomplete size="small" options={companies} value={companyFilter} disabled={Boolean(posting)}
+            isOptionEqualToValue={(option, value) => normalizeSearch(option) === normalizeSearch(value)}
+            onChange={(_, value) => { setCompanyFilter(value); setPage(0); }}
+            renderInput={(params) => <TextField {...params} label="Company" placeholder="All companies" />} />
+          <TextField select size="small" label="Filter by status" value={statusFilter} disabled={Boolean(posting)}
+            onChange={(event) => { setStatusFilter(event.target.value); setPage(0); }}>
+            <MenuItem value="all">All statuses</MenuItem>
+            {Object.entries(statuses).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
+          </TextField>
+        </Box>
         <ErrorAlert error={connection.error ?? jobs.error ?? run.error ?? changeStatus.error} />
       </Box>
       {run.data && (
@@ -257,7 +280,9 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
         </Typography>
       )}
       {!!jobs.data?.length && rows.length === 0 && (
-        <Typography variant="body2" color="text.secondary" sx={{ px: 2, pb: 2 }}>No jobs match this status.</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ px: 2, pb: 2 }}>
+          {posting ? 'This job could not be found.' : 'No jobs match these filters.'}
+        </Typography>
       )}
       {rows.length > 0 && (
         <>
