@@ -26,6 +26,14 @@ test('saved links can be edited only by users with workspace access', async () =
   assert.equal(saved.title, edited.title);
   assert.equal(saved.company, edited.company);
   assert.equal(saved.status, 'pending');
+  const { jobId } = await h.seedJob([owner], { description: 'Build and maintain APIs.' });
+  await h.owner.query('update jobs set url = $1, apply_url = $1 where id = $2', [edited.url, jobId]);
+  const match = await owner.call('GET', '/me/gmail/jobs/' + saved.external_id + '/match?provider=manual');
+  assert.equal(match.status, 200);
+  assert.equal(match.body.description, 'Build and maintain APIs.');
+  assert.equal(typeof match.body.match.score, 'number');
+  const [scored] = (await owner.call('GET', '/me/gmail/jobs?provider=manual')).body;
+  assert.equal(scored.match_score, match.body.match.score);
 });
 
 test('an invitation grants access to shared Gmail jobs and resumes until revoked', async () => {
@@ -60,6 +68,44 @@ test('an invitation grants access to shared Gmail jobs and resumes until revoked
   const docs = '/me/resume-builder/' + owner.id + '/docs';
   assert.equal((await delegate.call('GET', jobs)).body[0].title, 'Developer');
   assert.deepEqual((await outsider.call('GET', jobs)).body, []);
+  const matchRoute = '/me/gmail/jobs/123/match?provider=linkedin&workspace=' + owner.id;
+  assert.equal((await outsider.call('GET', matchRoute)).status, 404);
+  assert.deepEqual((await delegate.call('GET', matchRoute)).body,
+    { description: null, match: null, resume: null });
+  await h.owner.query('begin');
+  try {
+    const [claim] = (await h.owner.query('select * from claim_gmail_job_description()')).rows;
+    assert.equal(claim.owner_id, owner.id);
+    assert.equal(claim.job_external_id, '123');
+    assert.equal(claim.attempt, 1);
+    const [next] = (await h.owner.query('select * from claim_gmail_job_description()')).rows;
+    assert.notEqual(next?.owner_id, owner.id);
+    await h.owner.query(
+      `insert into gmail_job_description_cooldowns (provider, retry_after) values ('linkedin', now() + $1 * interval '1 second')
+       on conflict (provider) do update set retry_after = excluded.retry_after`,
+      [300],
+    );
+    await h.owner.query(
+      `insert into gmail_alert_jobs (user_id, provider, external_id, received_at)
+       values ($1, 'indeed', '0123456789abcdef', now()), ($1, 'linkedin', '456', now() + interval '1 second')`,
+      [owner.id],
+    );
+    const [duringCooldown] = (await h.owner.query('select * from claim_gmail_job_description()')).rows;
+    assert.equal(duringCooldown.source_provider, 'indeed');
+    assert.equal(duringCooldown.owner_id, owner.id);
+  } finally {
+    await h.owner.query('rollback');
+  }
+  await h.owner.query(
+    `update gmail_alert_jobs set posting_description = 'Build PostgreSQL services.', posting_location = 'Berlin, DE',
+       posting_fetch_done = true where user_id = $1 and provider = 'linkedin' and external_id = '123'`,
+    [owner.id],
+  );
+  const fetchedMatch = (await delegate.call('GET', matchRoute)).body;
+  assert.equal(fetchedMatch.description, 'Build PostgreSQL services.');
+  const [scoredAlert] = (await delegate.call('GET', jobs)).body;
+  assert.equal(scoredAlert.match_score, fetchedMatch.match.score);
+  assert.equal(scoredAlert.match_pending, false);
   assert.deepEqual((await delegate.call('GET', docs)).body.docs, [{ id: 'cv' }]);
   assert.deepEqual((await delegate.call('GET', '/me/resume-builder/personal/docs')).body.docs, []);
   assert.equal((await outsider.call('GET', docs)).status, 400);

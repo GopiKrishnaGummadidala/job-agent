@@ -22,6 +22,73 @@ const statusColors = { pending: 'default', viewed: 'info', applied: 'success', i
 type JobStatus = keyof typeof statuses;
 const normalizeSearch = (text: string) => text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
 type JobLinkForm = { id?: string; url: string; title: string; company: string };
+type EmailJob = {
+  external_id: string; title: string | null; company: string | null; received_at: string; url: string;
+  match_score: number | null;
+  match_pending: boolean;
+  status: JobStatus; status_at?: string; status_actor?: string;
+  viewers: { email: string; viewed_at: string }[];
+};
+type JobMatch = {
+  description: string | null;
+  match: { score: number; filtered: boolean; reasons: { label: string; points: number; max: number; detail: string }[]; unknowns: string[] } | null;
+  resume: { filename: string; matched: string[]; missing: string[]; tagHits: string[] } | null;
+};
+
+function EmailJobMatch({ job, provider, workspace, onClose, onView }: {
+  job: EmailJob; provider: string; workspace: string; onClose: () => void; onView: () => void;
+}) {
+  const lookup = useQuery({
+    queryKey: ['email-job-match', workspace, provider, job.external_id, job.match_pending],
+    queryFn: () => api<JobMatch>('/me/gmail/jobs/' + encodeURIComponent(job.external_id) + '/match?'
+      + new URLSearchParams({ provider, ...(workspace ? { workspace } : {}) })),
+    refetchOnWindowFocus: false, retry: false,
+  });
+  const result = lookup.data;
+  return (
+    <Dialog open fullWidth maxWidth="md" onClose={onClose}>
+      <DialogTitle>{job.title ?? 'Job description'}</DialogTitle>
+      <DialogContent dividers sx={{ display: 'grid', gap: 2 }}>
+        {job.company && <Typography color="text.secondary">{job.company}</Typography>}
+        {lookup.isPending && <LoadingBlock />}
+        {lookup.error && <ErrorAlert error={lookup.error} />}
+        {result?.match && (
+          <Box>
+            <Chip color={result.match.filtered ? 'warning' : 'primary'} label={`Profile match ${result.match.score}/100`} />
+            {result.match.reasons.map((reason) => (
+              <Typography key={reason.label} variant="body2" sx={{ mt: 1 }}>
+                <strong>{reason.label}{reason.max > 0 && ` (${reason.points}/${reason.max})`}</strong> · {reason.detail}
+              </Typography>
+            ))}
+            {result.match.unknowns.map((message) => <Typography key={message} variant="body2" color="text.secondary">{message}</Typography>)}
+          </Box>
+        )}
+        {result?.resume && (
+          <Box>
+            <Typography variant="subtitle2">Suggested CV · {result.resume.filename}</Typography>
+            {result.resume.tagHits.length > 0 && <Typography variant="body2">Matching tags · {result.resume.tagHits.join(', ')}</Typography>}
+            {result.resume.matched.length > 0 && <Typography variant="body2">Skills found in CV · {result.resume.matched.join(', ')}</Typography>}
+            {result.resume.missing.length > 0 && <Typography variant="body2">Skills to review · {result.resume.missing.join(', ')}</Typography>}
+          </Box>
+        )}
+        {result?.description && (
+          <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{result.description}</Typography>
+        )}
+        {result && !result.description && (
+          <Typography variant="body2" color="text.secondary">
+            {job.match_pending ? 'The job description is queued for automatic retrieval.' : 'The job description is unavailable for automatic matching.'}
+          </Typography>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button href={job.url} target="_blank" rel="noopener noreferrer" onClick={onView} endIcon={<ExternalLink size={14} />}>
+          Open original posting
+        </Button>
+        <Button onClick={onClose}>Close</Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
 
 export function EmailManagementPage() {
   const { provider } = useParams();
@@ -124,6 +191,7 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
   const [companyFilter, setCompanyFilter] = useState<string | null>(null);
   const [markRead, setMarkRead] = useState(false);
   const [form, setForm] = useState<JobLinkForm | null>(null);
+  const [matchJob, setMatchJob] = useState<EmailJob | null>(null);
   const manual = section.id === 'manual';
   const filter = '?' + new URLSearchParams({ provider: section.id, ...(workspace ? { workspace } : {}) });
   const jobKey = ['gmail-jobs', section.id, workspace];
@@ -140,11 +208,8 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
   });
   const jobs = useQuery({
     queryKey: jobKey,
-    queryFn: () => api<{
-      external_id: string; title: string | null; company: string | null; received_at: string; url: string;
-      status: JobStatus; status_at?: string; status_actor?: string;
-      viewers: { email: string; viewed_at: string }[];
-    }[]>('/me/gmail/jobs' + filter),
+    queryFn: () => api<EmailJob[]>('/me/gmail/jobs' + filter),
+    refetchInterval: (query) => query.state.data?.some((job) => job.match_pending) ? 30_000 : false,
   });
   const run = useMutation({
     mutationFn: (mode: 'incremental' | 'unread' | 'recent') => api<{
@@ -279,6 +344,9 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
           {manual ? 'No job links saved yet.' : 'No ' + section.label + ' jobs imported yet.'}
         </Typography>
       )}
+      {matchJob && <EmailJobMatch job={jobs.data?.find((job) => job.external_id === matchJob.external_id) ?? matchJob}
+        provider={section.id} workspace={workspace}
+        onView={() => changeStatus.mutate({ id: matchJob.external_id, status: 'viewed' })} onClose={() => setMatchJob(null)} />}
       {!!jobs.data?.length && rows.length === 0 && (
         <Typography variant="body2" color="text.secondary" sx={{ px: 2, pb: 2 }}>
           {posting ? 'This job could not be found.' : 'No jobs match these filters.'}
@@ -291,6 +359,7 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
               <TableHead sx={{ bgcolor: 'action.hover' }}>
                 <TableRow>
                   <TableCell sx={{ fontWeight: 700 }}>Job title</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Match</TableCell>
                   <TableCell sx={{ fontWeight: 700, display: { xs: 'none', sm: 'table-cell' } }}>{manual ? 'Date added' : 'Alert received'}</TableCell>
                   <TableCell sx={{ fontWeight: 700 }}>Status</TableCell>
                   <TableCell align="right" sx={{ fontWeight: 700 }}>Action</TableCell>
@@ -316,6 +385,11 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
                         </Box>
                       )}
                     </TableCell>
+                    <TableCell>
+                      {job.match_score === null
+                        ? <Typography variant="caption" color="text.secondary">{job.match_pending ? 'Queued' : 'Unavailable'}</Typography>
+                        : <Chip size="small" label={`${job.match_score}/100`} />}
+                    </TableCell>
                     <TableCell sx={{ whiteSpace: 'nowrap', display: { xs: 'none', sm: 'table-cell' } }}>
                       {fmtDateTime(job.received_at)}
                     </TableCell>
@@ -329,6 +403,10 @@ function GmailJobs({ section, workspace }: { section: typeof sections[number]; w
                     </TableCell>
                     <TableCell align="right">
                       <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 0.5 }}>
+                        <Button size="small" onClick={() => {
+                          setMatchJob(job);
+                          changeStatus.mutate({ id: job.external_id, status: 'viewed' });
+                        }}>Description &amp; match</Button>
                         <Button size="small" href={job.url} target="_blank" rel="noopener noreferrer"
                           onClick={() => changeStatus.mutate({ id: job.external_id, status: 'viewed' })}
                           onAuxClick={(event) => {

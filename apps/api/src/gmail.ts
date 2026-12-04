@@ -9,6 +9,11 @@ import { config } from './config';
 import { audit, Db } from './db';
 import { alertSenders, jobLink, parseAlert, providers } from './gmail-alerts';
 import { companyFromSender, responseOutcome, senderAddress, workableInterview } from './interview-responses';
+import { loadPrefs, loadProfile } from './matching/matching.service';
+import { scoreJob, type ScoreJob } from './matching/score';
+import { loadResumes, recommendResume } from './resumes';
+import { GmailJobDescriptions } from './gmail-job-descriptions';
+import { inferWorkplace } from './sources/classify';
 
 const scope = 'https://www.googleapis.com/auth/gmail.modify';
 const calendarScope = 'https://www.googleapis.com/auth/calendar.events.owned.readonly';
@@ -34,6 +39,30 @@ function meeting(event: z.infer<typeof calendarEvent>) {
   };
 }
 const trackedProviders = [...providers, 'manual'] as const;
+const alertPosting = `left join lateral (
+  select p.title, p.company, p.location, p.remote, p.countries, p.description
+  from job_source_references r join jobs p on p.id = r.job_id
+  where r.normalized_url = normalized_posting_url(
+    coalesce(j.manual_url, gmail_public_posting_url(j.provider, j.external_id, j.source_url))
+  ) and btrim(p.description) <> ''
+  order by p.last_seen_at desc, p.id limit 1
+) posting on true`;
+const alertDescription = `j.title, j.company, j.posting_description, j.posting_location, j.posting_fetch_done,
+  to_jsonb(posting) as catalogue_posting`;
+
+function alertScoreInput(row: {
+  catalogue_posting: ScoreJob | null; posting_description: string | null;
+  posting_location: string | null; title: string | null; company: string | null;
+}): ScoreJob | null {
+  if (row.catalogue_posting?.description) return row.catalogue_posting;
+  if (!row.posting_description) return null;
+  const title = row.title ?? '';
+  const location = row.posting_location ?? '';
+  return {
+    title, location, company: row.company ?? '', description: row.posting_description,
+    remote: inferWorkplace(title, location, row.posting_description) === 'remote',
+  };
+}
 const manualJobInput = z.object({
   workspace: z.uuid().optional(),
   url: z.string().trim().max(2048).pipe(z.url({ protocol: /^https?$/ })).transform((value) => new URL(value))
@@ -119,7 +148,7 @@ async function gmailRequest(token: string, path: string, init?: RequestInit) {
 @Controller('me/gmail')
 @UseGuards(AuthGuard)
 export class GmailController {
-  constructor(private db: Db) {}
+  constructor(private db: Db, private readonly descriptions: GmailJobDescriptions) {}
 
   @Get()
   async status(@UserId() userId: string) {
@@ -132,21 +161,63 @@ export class GmailController {
   async jobs(@UserId() userId: string, @Query('provider') value: unknown, @Query('workspace') workspace: unknown) {
     const provider = parse(z.enum(trackedProviders).default('linkedin'), value);
     const owner = parse(z.uuid().optional(), workspace) ?? userId;
-    const jobs = await this.db.asUser(userId, (q) => q(
-      `select j.external_id, j.title, j.company, j.received_at, j.status, j.status_at, j.manual_url, j.source_url, u.email as status_actor,
+    return this.db.asUser(userId, async (q) => {
+      const jobs = await q(
+      `select j.external_id, j.received_at, j.status, j.status_at, j.manual_url, j.source_url, u.email as status_actor,
+         ${alertDescription},
          coalesce((select jsonb_agg(jsonb_build_object('email', viewer.email, 'viewed_at', v.viewed_at)
                                    order by v.viewed_at desc, v.viewer_id)
                    from gmail_job_views v join users viewer on viewer.id = v.viewer_id
                    where (v.user_id, v.provider, v.external_id) = (j.user_id, j.provider, j.external_id)),
                   '[]'::jsonb) as viewers
        from gmail_alert_jobs j left join users u on u.id = j.status_actor_id
+       ${alertPosting}
        where j.provider = $1 and j.user_id = $2 order by j.received_at desc, j.external_id`,
       [provider, owner],
-    ));
-    return jobs.map(({ manual_url, source_url, ...job }) => ({
-      ...job,
-      url: provider === 'manual' ? manual_url : source_url ?? jobLink(provider, job.external_id),
-    }));
+      );
+      const postings = jobs.map(alertScoreInput);
+      const hasDescriptions = postings.some(Boolean);
+      const profile = hasDescriptions ? await loadProfile(q, userId) : null;
+      const prefs = hasDescriptions ? await loadPrefs(q, userId) : null;
+      return jobs.map(({ manual_url, source_url, catalogue_posting, posting_description, posting_location, posting_fetch_done, ...job }, index) => {
+        const posting = postings[index];
+        return {
+          ...job,
+          url: provider === 'manual' ? manual_url : source_url ?? jobLink(provider, job.external_id),
+          match_score: posting ? scoreJob(posting, profile, prefs).score : null,
+          match_pending: !posting && provider !== 'manual' && !posting_fetch_done,
+        };
+      });
+    });
+  }
+
+  @Get('jobs/:id/match')
+  async matchJob(@UserId() userId: string, @Param('id') id: string,
+    @Query('provider') value: unknown, @Query('workspace') workspace: unknown) {
+    const provider = parse(z.enum(trackedProviders), value);
+    const owner = parse(z.uuid().optional(), workspace) ?? userId;
+    return this.db.asUser(userId, async (q) => {
+      const [alert] = await q(
+        `select ${alertDescription} from gmail_alert_jobs j
+         ${alertPosting}
+         where j.user_id = $1 and j.provider = $2 and j.external_id = $3`,
+        [owner, provider, id],
+      );
+      if (!alert) throw new NotFoundException('Job not found.');
+      const job = alertScoreInput(alert);
+      if (!job?.description) return { description: null, match: null, resume: null };
+      const text = job.description;
+      const profile = await loadProfile(q, userId);
+      const prefs = await loadPrefs(q, userId);
+      const resume = recommendResume(await loadResumes(q), [...profile.skills, ...prefs.keywords], `${job.title}\n${text}`);
+      return {
+        description: text,
+        match: scoreJob(job, profile, prefs),
+        resume: resume.filename && (resume.matched.length || resume.tagHits.length)
+          ? { filename: resume.filename, matched: resume.matched, missing: resume.missing, tagHits: resume.tagHits }
+          : null,
+      };
+    });
   }
 
   @Post('jobs/manual')
@@ -586,6 +657,7 @@ export class GmailController {
           summary.unreadRetained++;
         }
       }
+      this.descriptions.wake();
       return summary;
     } catch (error) {
       if (error instanceof BadGatewayException) throw error;

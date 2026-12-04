@@ -25,6 +25,7 @@ import { Db } from './db';
 import { DraftsController } from './drafts';
 import { JobsController } from './jobs';
 import { GmailController } from './gmail';
+import { GmailJobDescriptions } from './gmail-job-descriptions';
 import { WorkspacesController } from './workspaces';
 import { ResumeBuilderController, builderAvailable, builderRoot, builderWorkspace } from './resume-builder';
 import { MatchingService } from './matching/matching.service';
@@ -68,7 +69,7 @@ class HealthController {
     DraftsController,
     AiController,
   ],
-  providers: [Db, AuthService, AuthGuard, MatchingService, SourcesService, AiService, JobAssessmentService, AssistService],
+  providers: [Db, AuthService, AuthGuard, MatchingService, SourcesService, AiService, JobAssessmentService, AssistService, GmailJobDescriptions],
 })
 export class AppModule {}
 

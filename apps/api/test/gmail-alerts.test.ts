@@ -2,6 +2,41 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { parseAlert, parseLinkedInAlert } from '../src/gmail-alerts';
+import { publicAlertPostingUrl, rateLimitDelaySeconds, readPublicJobDescription } from '../src/gmail-job-descriptions';
+
+test('job description retries respect Retry-After and back off when it is absent', () => {
+  const now = Date.parse('2026-12-05T12:00:00Z');
+  assert.equal(rateLimitDelaySeconds('120', 1, now), 120);
+  assert.equal(rateLimitDelaySeconds('Sat, 05 Dec 2026 12:03:00 GMT', 1, now), 180);
+  assert.equal(rateLimitDelaySeconds('0', 1, now), 30);
+  assert.equal(rateLimitDelaySeconds(null, 1, now), 300);
+  assert.equal(rateLimitDelaySeconds('invalid', 2, now), 900);
+  assert.equal(rateLimitDelaySeconds(null, 3, now), 2700);
+});
+
+test('description fetch targets are built only from recognized public postings', () => {
+  assert.equal(publicAlertPostingUrl('linkedin', '123', 'https://localhost/'),
+    'https://www.linkedin.com/jobs/view/123/');
+  assert.equal(publicAlertPostingUrl('indeed', 'ad-123', 'https://cts.indeed.com/'), null);
+  assert.equal(publicAlertPostingUrl('stepstone', '12345678', 'https://stepstone.de.evil.test/stellenangebote--job--12345678.html'), null);
+  assert.equal(publicAlertPostingUrl('stepstone', '12345678', 'https://www.stepstone.de/stellenangebote--job--12345678.html?tracking=1'),
+    'https://www.stepstone.de/stellenangebote--job--12345678.html');
+});
+
+test('reads text and location from public job structured data, ignoring unrelated pages', () => {
+  const html = '<script type="application/ld+json">' + JSON.stringify({
+    '@graph': [{ '@type': 'WebPage' }, {
+      '@type': 'JobPosting', description: '<p>Build APIs &amp; maintain services.</p>',
+      jobLocation: { address: { addressLocality: 'Berlin', addressCountry: 'DE' } },
+      jobLocationType: 'TELECOMMUTE',
+    }],
+  }) + '</script>';
+  assert.deepEqual(readPublicJobDescription(html, 'indeed'),
+    { description: 'Build APIs & maintain services.', location: 'Berlin, DE', remote: true });
+  assert.equal(readPublicJobDescription('<h1>Please sign in to continue</h1>', 'linkedin'), null);
+  assert.equal(readPublicJobDescription('<div class="show-more-less-html__markup"><p>Build APIs.</p></div>', 'linkedin')?.description,
+    'Build APIs.');
+});
 
 test('StepStone extracts direct postings, strips tracking and ignores other hosts', () => {
   const url = 'https://www.stepstone.de/stellenangebote--Senior-Engineer-Hamburg-Example--12345678-inline.html';
