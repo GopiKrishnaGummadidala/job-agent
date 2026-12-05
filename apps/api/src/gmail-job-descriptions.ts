@@ -152,7 +152,8 @@ export class GmailJobDescriptions implements OnModuleInit, OnModuleDestroy {
         await q(
           `update gmail_alert_jobs set posting_description = $4, posting_location = $5, posting_fetch_done = $6,
              posting_fetch_after = now() + $8 * interval '1 second'
-           where user_id = $1 and provider = $2 and external_id = $3 and posting_fetch_attempts = $7`,
+           where user_id = $1 and provider = $2 and external_id = $3
+             and posting_fetch_attempts = $7 and not posting_fetch_done`,
           [claim.owner_id, claim.source_provider, claim.job_external_id, posting?.description ?? null,
             posting?.remote ? [posting.location, 'Remote'].filter(Boolean).join(' · ') : posting?.location ?? null, finished, claim.attempt, delay],
         );
